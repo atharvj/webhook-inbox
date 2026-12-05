@@ -54,4 +54,4 @@ jobs:
           printf '%s  %s\n' fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8 "$scanner" \
             | sha256sum --check
           chmod +x "$scanner"
-          "$scanner" scan source --sbom target/bom.json
+          "$scanner" scan source -L target/bom.json

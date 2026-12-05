@@ -1,5 +1,9 @@
 package dev.webhookinbox;
 
+import static com.mongodb.client.model.Filters.and;
+import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.lte;
+import static com.mongodb.client.model.Sorts.ascending;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -14,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -21,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import com.mongodb.ExplainVerbosity;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -193,6 +199,32 @@ class InboxIT {
     }
 
     @Test
+    void queueIndexAvoidsScanningTerminalEvents() throws Exception {
+        configure("index", "/ok", 3);
+        submit("index", "index-1", "{}", 202);
+        var events = app.getBean(MongoTemplate.class).getCollection("events");
+        var terminal = new ArrayList<Document>();
+        for (int index = 0; index < 2000; index++) {
+            terminal.add(new Document("state", "DELIVERED"));
+        }
+        events.insertMany(terminal);
+
+        var due = and(eq("state", "QUEUED"), lte("availableAt", Date.from(Instant.now())));
+        var order = ascending("availableAt", "_id");
+        var scan = events.find(due).sort(order).limit(1).hint(new Document("$natural", 1))
+                .explain(ExplainVerbosity.EXECUTION_STATS).get("executionStats", Document.class);
+        var indexed = events.find(due).sort(order).limit(1).hintString("delivery_due")
+                .explain(ExplainVerbosity.EXECUTION_STATS).get("executionStats", Document.class);
+        assertEquals(1, scan.getInteger("nReturned"));
+        assertEquals(1, indexed.getInteger("nReturned"));
+        assertEquals(2001, scan.getInteger("totalDocsExamined"));
+        assertEquals(1, indexed.getInteger("totalDocsExamined"));
+        System.out.printf("Claim query: returned=1 natural_docs=%d indexed_docs=%d indexed_keys=%d%n",
+                scan.getInteger("totalDocsExamined"), indexed.getInteger("totalDocsExamined"),
+                indexed.getInteger("totalKeysExamined"));
+    }
+
+    @Test
     void runningWorkersRetryTwoFailuresThenDeliverWithOneKey() throws Exception {
         restart(3);
         configure("retry", "/retry", 4);
@@ -204,14 +236,17 @@ class InboxIT {
         assertEquals(List.of(500, 500, 204), detail.get("history").values().stream()
                 .map(attempt -> attempt.get("httpStatus").asInt()).toList());
         int lowerBound = 100;
+        List<Long> gaps = new ArrayList<>();
         for (int index = 0; index < 2; index++) {
             var failure = detail.get("history").get(index);
             var next = detail.get("history").get(index + 1);
             long gap = Duration.between(Instant.parse(failure.get("finishedAt").asString()),
                     Instant.parse(next.get("startedAt").asString())).toMillis();
             assertTrue(gap >= lowerBound, "retry started before the jitter lower bound");
+            gaps.add(gap);
             lowerBound *= 2;
         }
+        System.out.println("Retry: HTTP [500, 500, 204], retry gap ms " + gaps);
         assertEquals(3, destination.requests("/retry").size());
         for (var request : destination.requests("/retry")) {
             assertEquals(id, request.idempotencyKey());

@@ -19,7 +19,6 @@ import static com.mongodb.client.model.Updates.unset;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -111,12 +110,21 @@ class InboxStore {
             if (externalId == null || failure.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
                 throw failure;
             }
-            Document existing = events.find(and(eq("endpoint", endpointName), eq("externalId", externalId))).first();
-            if (existing == null) {
+            Bson identity = and(eq("endpoint", endpointName), eq("externalId", externalId));
+            // A concurrent insert can be visible before its journaled write is acknowledged.
+            // Wait for an acknowledged write on the same document before accepting a duplicate.
+            Document existing = events.findOneAndUpdate(and(identity, eq("payload", new Binary(payload))),
+                    inc("duplicateReceipts", 1L),
+                    new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER)
+                            .projection(include("state")));
+            if (existing != null) {
+                return new Receipt(existing.getString("_id"), existing.getString("state"), true, false);
+            }
+            Document conflict = events.find(identity).projection(include("state")).first();
+            if (conflict == null) {
                 throw failure;
             }
-            boolean conflict = !Arrays.equals(payload, existing.get("payload", Binary.class).getData());
-            return new Receipt(existing.getString("_id"), existing.getString("state"), true, conflict);
+            return new Receipt(conflict.getString("_id"), conflict.getString("state"), true, true);
         }
     }
 

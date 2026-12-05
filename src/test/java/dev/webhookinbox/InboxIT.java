@@ -160,6 +160,7 @@ class InboxIT {
             }
             assertEquals(1, accepted);
             assertEquals(1, ids.size());
+            assertEquals(clients - 1L, store.event(ids.iterator().next()).getLong("duplicateReceipts"));
         }
         submit("dedup", "provider-1", "{\"a\":2}", 409);
         submit("other", "provider-1", "{\"a\":2}", 202);

@@ -70,8 +70,8 @@ One native ARM64 run with Java 21.0.2 and MongoDB 8.0.38 produced these test obs
 ```text
 Claim race: 24 contenders, 1 successful claim
 Claim query: returned=1 natural_docs=2001 indexed_docs=1 indexed_keys=1
-Retry: HTTP [500, 500, 204], retry gap ms [201, 216]
-Accepted without response: timeout recorded in 804 ms
+Retry: HTTP [500, 500, 204], retry gap ms [148, 227]
+Accepted without response: timeout recorded in 803 ms
 ```
 
 The packaged demo also recorded `/ok → DELIVERED [204]`, `/retry → DELIVERED [500, 500, 204]` and `/fail → DEAD_LETTER [500, 500]`.

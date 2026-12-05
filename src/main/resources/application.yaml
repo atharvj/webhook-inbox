@@ -1,0 +1,9 @@
+server:
+  address: 127.0.0.1
+  port: 8080
+  max-http-request-header-size: 8KB
+spring:
+  application:
+    name: webhook-inbox
+  mongodb:
+    uri: ${MONGODB_URI:mongodb://127.0.0.1:27017/webhook_inbox?serverSelectionTimeoutMS=2000&timeoutMS=3000}

@@ -15,7 +15,7 @@ docker compose up -d --wait mongo
 npm --prefix frontend ci
 npm --prefix frontend run build
 ./mvnw -B -ntp package -DskipTests
-java -jar target/webhook-inbox-0.1.0-SNAPSHOT.jar
+java -jar target/webhook-inbox-1.0.0.jar
 ```
 
 Open [127.0.0.1:8080](http://127.0.0.1:8080) and select **Run synthetic demo**. The demo uses the real queue to show a successful delivery, temporary failures followed by automatic recovery, and an exhausted event that succeeds on manual replay.
@@ -40,6 +40,8 @@ Set `--inbox.signing-secret-dir=/path/to/keys` and save each provider secret in 
 - **GitHub HMAC** verifies `X-Hub-Signature-256` over the original body. GitHub signs only the body. The inbox deduplicates identical signed bodies even when the delivery ID changes, so identical legitimate bodies also coalesce. [GitHub signature documentation](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 
 Webhook bodies default to 256 KiB. The process-wide ingestion limiter defaults to 80 requests per second with a 160-request burst. The inbox stores selected request headers, response status and timing, and up to 8 KiB of UTF-8 JSON or plain-text response. The operator API checks the browser origin. Payloads and response previews can contain sensitive data, so keep the app and database on loopback.
+
+Captured and terminal events expire after 30 days by default. Set `--inbox.retention=14d` to change the window for new captures and completions. MongoDB deletes expired data in the background. Queued and running jobs stay until they finish, and deletion also ends receipt deduplication for the expired event.
 
 ## Delivery and replay
 

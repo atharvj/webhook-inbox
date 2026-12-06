@@ -16,6 +16,7 @@ record InboxSettings(
         @DefaultValue("15s") Duration lease,
         @DefaultValue("1s") Duration initialBackoff,
         @DefaultValue("1m") Duration maxBackoff,
+        @DefaultValue("30d") Duration retention,
         @DefaultValue Set<Integer> localDestinationPorts) {
 
     InboxSettings {
@@ -30,6 +31,7 @@ record InboxSettings(
                 || lease.compareTo(Duration.ofMinutes(5)) > 0
                 || initialBackoff.toMillis() < 1 || maxBackoff.compareTo(initialBackoff) < 0
                 || maxBackoff.compareTo(Duration.ofDays(1)) > 0
+                || retention.compareTo(Duration.ofMinutes(1)) < 0 || retention.compareTo(Duration.ofDays(3650)) > 0
                 || localDestinationPorts.stream().anyMatch(port -> port < 1 || port > 65535)) {
             throw new IllegalArgumentException("Invalid inbox settings");
         }

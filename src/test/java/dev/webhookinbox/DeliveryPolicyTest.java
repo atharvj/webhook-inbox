@@ -49,6 +49,6 @@ class DeliveryPolicyTest {
 
     private static InboxSettings settings() {
         return new InboxSettings(0, 1024, 5, Duration.ofMillis(50), Duration.ofMillis(500),
-                Duration.ofSeconds(3), Duration.ofMillis(100), Duration.ofMillis(350), Set.of(9090));
+                Duration.ofSeconds(3), Duration.ofMillis(100), Duration.ofMillis(350), Duration.ofDays(30), Set.of(9090));
     }
 }

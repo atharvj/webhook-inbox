@@ -163,7 +163,7 @@ class InboxApi {
         Document replayed = store.replay(id, Instant.now());
         if (replayed == null) {
             getEvent(id);
-            throw problem(HttpStatus.CONFLICT, "Only dead-letter events can be replayed");
+            throw problem(HttpStatus.CONFLICT, "Only retained dead-letter events can be replayed");
         }
         return ResponseEntity.accepted().body(summary(replayed));
     }

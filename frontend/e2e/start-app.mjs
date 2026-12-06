@@ -10,7 +10,7 @@ writeFileSync(join(directory, 'browser-signed'), `whsec_${signingKey.toString('b
 
 const database = `webhook_inbox_e2e_${randomUUID().replaceAll('-', '')}`;
 const java = spawn('java', [
-  '-jar', '../target/webhook-inbox-0.1.0-SNAPSHOT.jar',
+  '-jar', '../target/webhook-inbox-1.0.0.jar',
   '--server.port=18182',
   '--spring.mongodb.uri=mongodb://127.0.0.1:27017/' + database + '?serverSelectionTimeoutMS=2000&timeoutMS=3000',
   '--inbox.local-destination-ports=19192',

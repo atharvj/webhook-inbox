@@ -4,6 +4,7 @@ import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Sorts.ascending;
+import static com.mongodb.client.model.Updates.set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -514,6 +515,54 @@ class InboxIT {
         assertEquals(429, denied.statusCode());
         assertEquals("1", denied.headers().firstValue("Retry-After").orElseThrow());
         assertEquals(2, store.inbox("rate", 50).size());
+    }
+
+    @Test
+    void retentionExpiresTerminalPayloadsAndPreservesReplayAndActiveJobs() throws Exception {
+        var mongo = app.getBean(com.mongodb.client.MongoClient.class);
+        mongo.getDatabase("admin").runCommand(new Document("setParameter", 1).append("ttlMonitorSleepSecs", 1));
+        var events = app.getBean(MongoTemplate.class).getCollection("events");
+
+        configure("capture", null, 2);
+        String captured = submit("capture", "terminal-retention", "{}", 202).get("id").asString();
+        var terminal = store.event(captured);
+        assertEquals(terminal.getDate("receivedAt").toInstant().plus(Duration.ofDays(30)),
+                terminal.getDate("purgeAt").toInstant());
+
+        configure("active", "/ok", 2);
+        String active = submit("active", "active-retention", "{}", 202).get("id").asString();
+        assertFalse(store.event(active).containsKey("purgeAt"));
+        Instant now = Instant.now();
+        var claim = store.claim(now, Duration.ofSeconds(5));
+        assertEquals(active, claim.id());
+        assertFalse(store.event(active).containsKey("purgeAt"));
+        assertTrue(store.finish(claim, "HTTP_ERROR", 400, false, now, Duration.ZERO));
+        assertNotNull(store.event(active).getDate("purgeAt"));
+
+        assertNotNull(store.replay(active, now.plusSeconds(1)));
+        assertFalse(store.event(active).containsKey("purgeAt"));
+
+        events.updateOne(eq("_id", captured), set("purgeAt", Date.from(Instant.now().minusSeconds(1))));
+        Instant deadline = Instant.now().plusSeconds(8);
+        while (store.event(captured) != null && Instant.now().isBefore(deadline)) {
+            Thread.sleep(100);
+        }
+        assertNull(store.event(captured));
+        assertEquals(InboxStore.QUEUED, store.event(active).getString("state"));
+    }
+
+    @Test
+    void legacyTerminalEventsReceiveTheConfiguredRetentionWindowOnUpgrade() throws Exception {
+        Instant known = Instant.now();
+        var events = app.getBean(MongoTemplate.class).getCollection("events");
+        events.insertOne(new Document("_id", "legacy-terminal")
+                .append("state", InboxStore.DELIVERED).append("receivedAt", Date.from(known.minus(Duration.ofDays(90)))));
+        events.insertOne(new Document("_id", "legacy-queued").append("state", InboxStore.QUEUED));
+        app.close();
+        app = null;
+        startApp(0, "--inbox.retention=2d");
+        assertFalse(store.event("legacy-terminal").getDate("purgeAt").toInstant().isBefore(known.plus(Duration.ofDays(2))));
+        assertFalse(store.event("legacy-queued").containsKey("purgeAt"));
     }
 
     private Path writeSecret(String endpoint, String content) throws Exception {

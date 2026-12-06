@@ -2,9 +2,11 @@ package dev.webhookinbox;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
-import static com.mongodb.client.model.Filters.lte;
+import static com.mongodb.client.model.Filters.exists;
 import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.gte;
+import static com.mongodb.client.model.Filters.in;
+import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.or;
 import static com.mongodb.client.model.Filters.regex;
 import static com.mongodb.client.model.Filters.type;
@@ -26,6 +28,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import com.mongodb.ErrorCategory;
@@ -59,8 +62,10 @@ class InboxStore {
 
     private final MongoCollection<Document> events;
     private final MongoCollection<Document> endpoints;
+    private final Duration retention;
 
-    InboxStore(MongoTemplate mongo) {
+    InboxStore(MongoTemplate mongo, InboxSettings settings) {
+        retention = settings.retention();
         events = mongo.getCollection("events").withWriteConcern(DURABLE);
         endpoints = mongo.getCollection("endpoints").withWriteConcern(DURABLE);
         events.createIndex(ascending("state", "availableAt", "_id"),
@@ -71,6 +76,11 @@ class InboxStore {
                 .name("endpoint_signed_key").unique(true).partialFilterExpression(type("signedKey", BsonType.STRING)));
         events.createIndex(compoundIndex(ascending("endpoint"), descending("receivedAt", "_id")),
                 new IndexOptions().name("endpoint_inbox"));
+        // Give terminal events created before retention was introduced a full retention window.
+        events.updateMany(and(in("state", CAPTURED, DELIVERED, DEAD_LETTER), exists("purgeAt", false)),
+                set("purgeAt", date(Instant.now().plus(retention))));
+        events.createIndex(ascending("purgeAt"), new IndexOptions().name("event_retention")
+                .expireAfter(0L, TimeUnit.SECONDS));
     }
 
     Document endpoint(String name) {
@@ -129,6 +139,8 @@ class InboxStore {
         }
         if (destination != null) {
             event.append("destination", destination).append("availableAt", date(now));
+        } else {
+            event.append("purgeAt", date(now.plus(retention)));
         }
         try {
             events.insertOne(event);
@@ -243,13 +255,15 @@ class InboxStore {
         Bson match = and(owner(claim), leaseCondition);
         Bson changes = combine(set("state", state), unset("token"), unset("startedAt"),
                 availableAt == null ? unset("availableAt") : set("availableAt", availableAt),
+                availableAt == null ? set("purgeAt", date(now.plus(retention))) : unset("purgeAt"),
                 pushEach("history", List.of(entry), new PushOptions().slice(-100)));
         return events.updateOne(match, changes).getModifiedCount() == 1;
     }
 
     Document replay(String id, Instant now) {
-        return events.findOneAndUpdate(and(eq("_id", id), eq("state", DEAD_LETTER)),
-                combine(set("state", QUEUED), set("availableAt", date(now)),
+        return events.findOneAndUpdate(
+                and(eq("_id", id), eq("state", DEAD_LETTER), gt("purgeAt", date(now))),
+                combine(set("state", QUEUED), set("availableAt", date(now)), unset("purgeAt"),
                         set("attempt", 0), inc("run", 1)), RETURN_UPDATED);
     }
 

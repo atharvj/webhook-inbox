@@ -4,3 +4,8 @@
 .idea/
 *.iml
 .DS_Store
+
+/frontend/node_modules/
+/frontend/dist/
+/frontend/test-results/
+/frontend/playwright-report/

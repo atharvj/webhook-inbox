@@ -1,79 +1,63 @@
 # Webhook Inbox
 
-Webhook Inbox captures JSON webhooks locally and forwards them with persistent retries. Use the HTTP API to inspect the original request and its delivery history, or replay an event that exhausted its retries.
+Webhook Inbox is a local-first workbench for capturing and debugging JSON webhooks. Create an endpoint, inspect the original request, follow delivery attempts live, and replay failed deliveries. It uses Spring Boot, MongoDB, and React.
+
+[![Desktop inbox showing two failed attempts followed by successful delivery](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
+
+[Mobile screenshot](docs/screenshots/mobile.png)
 
 ## Run locally
 
-Install Java 21 and Docker with Compose. The Maven Wrapper downloads Maven on first use. The database and HTTP API bind to loopback.
+Use Java 21, Node.js 24, and Docker with Compose. Build the frontend first so Maven packages it into the same application as the API.
 
 ```sh
 docker compose up -d --wait mongo
-./mvnw -B -ntp verify
+npm --prefix frontend ci
+npm --prefix frontend run build
+./mvnw -B -ntp package -DskipTests
+java -jar target/webhook-inbox-0.1.0-SNAPSHOT.jar
 ```
 
-Start the deterministic test destination in one terminal.
+Open [127.0.0.1:8080](http://127.0.0.1:8080) and select **Run synthetic demo**. The demo uses the real queue to show a successful delivery, temporary failures followed by automatic recovery, and an exhausted event that succeeds on manual replay.
+
+To send your own request, create a `payments-dev` endpoint in the UI.
 
 ```sh
-java src/test/java/dev/webhookinbox/TestDestination.java 9090
-```
-
-Run the built application in a second terminal. Forwarding is disabled until the operator explicitly allows a destination port.
-
-```sh
-java -jar target/webhook-inbox-0.1.0-SNAPSHOT.jar --inbox.local-destination-ports=9090
-```
-
-Configure an endpoint and send a synthetic event. The destination returns HTTP 500 twice and then HTTP 204 for each idempotency key.
-
-```sh
-curl -fsS -X PUT http://127.0.0.1:8080/api/endpoints/demo \
-  -H 'Content-Type: application/json' \
-  -d '{"destination":"http://127.0.0.1:9090/retry","maxAttempts":4}'
-
-curl -fsS http://127.0.0.1:8080/hooks/demo \
+curl -fsS http://127.0.0.1:8080/hooks/payments-dev \
   -H 'Content-Type: application/json' \
   -H 'X-Webhook-Event-Id: demo-1' \
   -H 'X-Webhook-Event-Type: payment.succeeded' \
   -d '{"synthetic":true,"amount":1250}'
 ```
 
-Use the returned `id` as `EVENT_ID`. The detail response includes the original JSON text, selected request headers, the next scheduled attempt and the attempt history.
+For local forwarding, start the bundled HTTP fixture with `java src/test/java/dev/webhookinbox/TestDestination.java 9090`. Start Webhook Inbox with `--inbox.local-destination-ports=9090`, then set the endpoint destination to `http://127.0.0.1:9090/retry` or `/ok`. The allowlist accepts only explicit ports on the literal `127.0.0.1` address. Redirects, proxies, URL credentials, query strings, and fragments are disabled.
 
-```sh
-curl -fsS 'http://127.0.0.1:8080/api/endpoints/demo/events?limit=20'
-curl -fsS "http://127.0.0.1:8080/api/events/$EVENT_ID"
-curl -fsS -X POST "http://127.0.0.1:8080/api/events/$EVENT_ID/replay"
-```
+## Signed inputs
 
-Replay requires a dead-letter event. Use `/fail` at the test destination for persistent HTTP 500s and `/timeout` for a destination that reads the request and then stays silent. Use a new event ID when repeating a demo. Set `destination` to `null` to capture without forwarding.
+Set `--inbox.signing-secret-dir=/path/to/keys` and save each provider secret in a regular file named after its endpoint, with permissions `0600` on macOS or Linux. Enable the corresponding scheme in the endpoint settings. The app reads keys from disk and keeps them out of MongoDB, operator API responses, and logs. Use a key with at least 16 bytes after decoding.
 
-## Delivery behavior
+- **Standard Webhooks** verifies HMAC over the signed message ID, timestamp, and original body. Use the provider’s `whsec_` key. The timestamp window is five minutes in either direction, and the signed ID deduplicates deliveries in MongoDB. [Standard Webhooks specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
+- **GitHub HMAC** verifies `X-Hub-Signature-256` over the original body. GitHub signs only the body. The inbox deduplicates identical signed bodies even when the delivery ID changes, so identical legitimate bodies also coalesce. [GitHub signature documentation](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 
-- Each event and its job share one MongoDB document. Acceptance follows a journaled write. MongoDB stores the destination and retry budget for the entire delivery lifetime, including replays.
-- Workers atomically claim due jobs and reserve an attempt with a unique lease token. Expired leases become failed attempts with an unknown outcome. A worker cannot overwrite a newer claim or a recovered job.
-- HTTP 2xx completes delivery. Network errors, timeouts, HTTP 408, 429 and 5xx use exponential backoff with jitter. Other statuses and disallowed destinations go to the dead-letter state. The most recent 100 attempt records are kept across delivery runs.
-- Retries have at-least-once delivery semantics and stop when the attempt budget is exhausted. A destination can process a request before the worker loses its connection or crashes. Every attempt and replay uses the same `Idempotency-Key`. Destinations should record that key atomically with their side effects. The worker lease coordinates MongoDB state and cannot fence external side effects.
-- Upstream identifiers from `X-Webhook-Event-Id` or `X-GitHub-Delivery` are deduplicated per endpoint. A repeated identifier with identical bytes returns the existing event. Different bytes return HTTP 409. Without an identifier, each request creates an event.
+Webhook bodies default to 256 KiB. The process-wide ingestion limiter defaults to 80 requests per second with a 160-request burst. The inbox stores selected request headers, response status and timing, and up to 8 KiB of UTF-8 JSON or plain-text response. The operator API checks the browser origin. Payloads and response previews can contain sensitive data, so keep the app and database on loopback.
 
-## Local security and scope
+## Delivery and replay
 
-Milestone 1 accepts UTF-8 JSON POST bodies up to 256 KiB by default and stores a small allowlist of headers. The outgoing request carries the raw payload, content type and generated event identifiers. The app uses explicitly allowed ports on literal `127.0.0.1` with redirects and proxies disabled. Keep the app local and use synthetic data, since raw request bodies and MongoDB storage can contain secrets.
+Events and jobs share a journaled MongoDB document. A worker claims a job atomically. Completion requires its current lease token and an unexpired lease. Recovery records an expired lease as an attempt with an unknown outcome. HTTP 408, 429 and 5xx, timeouts, and network errors trigger jittered exponential backoff until the attempt budget is exhausted. Other non-2xx responses go directly to dead letter.
 
-The browser UI, signature verification, timestamp checks, rate limiting and comprehensive performance evaluation are later milestones. This backend exposes an API for terminal-based inspection and records response status and timing. Response bodies are discarded.
+Delivery has at-least-once semantics. A destination can receive a request before the worker loses its lease or fails to record success. A dead-letter replay starts a new run with a fresh attempt budget and the original payload, destination, and `Idempotency-Key`. Destinations can use that key to suppress duplicate side effects.
 
 ## Verify
 
-`./mvnw -B -ntp verify` runs JUnit 5 unit tests and starts real MongoDB with Testcontainers. Integration tests cover concurrent claims, duplicates, recovery, timeouts, retry exhaustion, replay, database interruption and destination restrictions. They also compare documents examined with and without the queue index. The [CI workflow](.github/workflows/ci.yml) runs the tests and scans the resolved Maven dependencies.
-
-One native ARM64 run with Java 21.0.2 and MongoDB 8.0.38 produced these test observations. The index check used 2,000 terminal documents and one due event. The timeout test configured an 800 ms deadline. These are local measurements of the test workload.
-
-```text
-Claim race: 24 contenders, 1 successful claim
-Claim query: returned=1 natural_docs=2001 indexed_docs=1 indexed_keys=1
-Retry: HTTP [500, 500, 204], retry gap ms [148, 227]
-Accepted without response: timeout recorded in 803 ms
+```sh
+docker compose up -d --wait mongo
+npm --prefix frontend ci
+npm --prefix frontend run build
+./mvnw -B -ntp verify
+npm --prefix frontend exec -- playwright install --only-shell chromium
+npm --prefix frontend test
 ```
 
-The packaged demo also recorded `/ok → DELIVERED [204]`, `/retry → DELIVERED [500, 500, 204]` and `/fail → DEAD_LETTER [500, 500]`.
+Set `INBOX_SCREENSHOTS_DIR="$PWD/docs/screenshots"` for the Playwright command to recapture the screenshots.
 
-The design focuses on the capture-and-inspect workflow in [Webhook.site](https://docs.webhook.site/) and [Hookdeck Inspect](https://hookdeck.com/docs/inspect), with a durable retry workflow informed by [Hookdeck](https://hookdeck.com/docs/retries) and [Svix](https://docs.svix.com/retries).
+JUnit starts real MongoDB through Testcontainers. Playwright runs the packaged app against local MongoDB and exercises ingestion, inspection, retries, replay, and security from Chromium. GitHub Actions also scans the resolved Maven and npm dependencies. [CI workflow](.github/workflows/ci.yml)

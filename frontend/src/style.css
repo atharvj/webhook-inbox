@@ -61,6 +61,8 @@ svg { flex: none; vertical-align: middle; }
 .live { flex: none; display: flex; align-items: center; gap: 7px; color: #335b47; font-size: 12px; font-weight: 650; }
 .status-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .live .status-dot { background: #1f9258; box-shadow: 0 0 0 3px #e4f5eb; }
+.live.connecting { color: var(--muted); }
+.live.connecting .status-dot { background: #7687a9; box-shadow: 0 0 0 3px #edf1f8; }
 .live.offline { color: #942d3a; }
 .live.offline .status-dot { background: #bd4054; box-shadow: 0 0 0 3px #fbe8eb; }
 
@@ -120,7 +122,7 @@ svg { flex: none; vertical-align: middle; }
 .inbox-empty svg { color: #6380b2; }
 .inbox-empty p { color: var(--ink); font-size: 13px; font-weight: 650; margin: 8px 0 5px; }
 
-.inspection { min-width: 0; }
+.inspection-panel, .inspection { min-width: 0; }
 .inspection-heading { padding: 19px 23px 16px; border-bottom: 1px solid var(--line); }
 .inspection-title { margin-top: 8px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .inspection-title h2 { min-width: 0; color: #172239; font-size: clamp(20px, 2.2vw, 29px); font-weight: 740; letter-spacing: -.04em; overflow-wrap: anywhere; }
@@ -179,7 +181,7 @@ svg { flex: none; vertical-align: middle; }
 .getting-started p, .detail-empty p { max-width: 380px; line-height: 1.45; color: var(--muted); font-size: 14px; }
 .empty-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .workspace-alert, .inline-error { border: 1px solid #edc9d0; border-radius: 6px; padding: 8px 10px; color: #932b3e; background: #fff4f6; font-size: 13px; line-height: 1.4; }
-.workspace-alert { margin: -12px 0 14px; }
+.workspace-alert { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -12px 0 14px; }
 .inline-error { margin-top: 7px; }
 
 .endpoint-dialog { width: min(calc(100% - 24px), 490px); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid #d8e0ed; border-radius: 11px; color: var(--ink); box-shadow: 0 14px 55px #101b3834; }

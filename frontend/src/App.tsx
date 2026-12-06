@@ -27,6 +27,8 @@ export function App() {
   const [actionError, setActionError] = useState('');
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const menuClose = useRef<HTMLButtonElement>(null);
+  const requestedInspection = useRef<string | null>(null);
+  const inspectionPanel = useRef<HTMLDivElement>(null);
 
   const endpointResource = useResource<Endpoint[]>('/api/endpoints', revision, 2500);
   const endpoints = endpointResource?.value ?? [];
@@ -44,13 +46,26 @@ export function App() {
   const activeId = pickedEvent?.endpoint === selectedName ? pickedEvent?.id : events[0]?.id;
   const detailResource = useResource<EventDetail>(activeId ? `/api/events/${activeId}` : null, revision, POLL_MS);
   const detail = detailResource?.value;
-  const networkError = endpointResource?.error || eventResource?.error || detailResource?.error;
+  const eventRemoved = detailResource?.status === 404;
+  const networkError = endpointResource?.error || eventResource?.error || (!eventRemoved && detailResource?.error);
   const hookUrl = selectedName && selectedName !== demoName
     ? `${window.location.origin}/hooks/${selectedName}` : undefined;
 
   useEffect(() => {
-    if (!pickedEvent && selectedName && activeId) setPickedEvent({ endpoint: selectedName, id: activeId });
-  }, [activeId, pickedEvent, selectedName]);
+    if (eventRemoved) {
+      setPickedEvent(undefined);
+      setRevision(current => current + 1);
+    } else if (!pickedEvent && selectedName && activeId) {
+      setPickedEvent({ endpoint: selectedName, id: activeId });
+    }
+  }, [activeId, eventRemoved, pickedEvent, selectedName]);
+
+  useEffect(() => {
+    if (detail && requestedInspection.current === detail.event.id) {
+      requestedInspection.current = null;
+      if (window.matchMedia('(max-width: 600px)').matches) inspectionPanel.current?.scrollIntoView({ block: 'start' });
+    }
+  }, [detail]);
 
   useEffect(() => {
     if (!navOpen) return;
@@ -70,6 +85,7 @@ export function App() {
   }
 
   function showEndpoint(name: string, eventId?: string) {
+    requestedInspection.current = null;
     setPickedEndpoint(name);
     setPickedEvent(eventId ? { endpoint: name, id: eventId } : undefined);
     setQuery('');
@@ -137,8 +153,8 @@ export function App() {
           <span className="mobile-brand">Webhook Inbox</span>
         </div>
         <div className="topbar-actions">
-          <span className={`live ${networkError ? 'offline' : ''}`}><span className="status-dot" />
-            {networkError ? 'Disconnected' : 'Live'}</span>
+          <span className={`live ${networkError ? 'offline' : !endpointResource ? 'connecting' : ''}`}><span className="status-dot" />
+            {networkError ? 'Disconnected' : !endpointResource ? 'Connecting' : 'Live'}</span>
           <button type="button" className="button outline mobile-create" aria-label="New endpoint" onClick={showCreate}><Icon name="plus" /></button>
           {selectedEndpoint && selectedName !== demoName && <button type="button" className="button outline"
             onClick={() => setDialog(selectedEndpoint)}><Icon name="settings" /><span>Configure</span></button>}
@@ -159,7 +175,10 @@ export function App() {
             {selectedEndpoint.destination ? 'Forwarding enabled' : 'Capture only'}
           </span>}
         </header>
-        {(actionError || networkError) && <div className="workspace-alert" role="alert">{actionError || networkError}</div>}
+        {(actionError || networkError) && <div className="workspace-alert" role="alert">
+          <span>{actionError || networkError}</span>
+          {networkError && <button className="button quiet small" type="button" onClick={refresh}>Retry connection</button>}
+        </div>}
 
         {selectedName ? <div className="workbench">
           <section className="inbox" aria-labelledby="inbox-title">
@@ -185,7 +204,14 @@ export function App() {
             <ul className="event-list" aria-label="Received events">
               {events.map(event => <li key={event.id}>
                 <button type="button" className="event-row" aria-pressed={event.id === activeId}
-                  onClick={() => setPickedEvent({ endpoint: event.endpoint, id: event.id })}>
+                  onClick={() => {
+                    if (event.id === activeId && detail) {
+                      if (window.matchMedia('(max-width: 600px)').matches) inspectionPanel.current?.scrollIntoView({ block: 'start' });
+                    } else {
+                      requestedInspection.current = event.id;
+                    }
+                    setPickedEvent({ endpoint: event.endpoint, id: event.id });
+                  }}>
                   <span className="event-row-top"><span className="event-row-name" title={eventName(event)}>{eventName(event)}</span>
                     <time dateTime={event.receivedAt}>{localTime(event.receivedAt)}</time></span>
                   <span className="event-row-bottom"><span className="event-row-id mono">{event.externalId ?? event.id.slice(0, 12)}</span>
@@ -199,15 +225,17 @@ export function App() {
               {eventResource && !query && !status && !windowHours && <span>Incoming requests will appear here.</span>}
             </div>}
           </section>
-          {detail ? <Inspection key={detail.event.id} detail={detail} onReplay={refresh} /> :
+          {detail ? <div className="inspection-panel" ref={inspectionPanel}>
+            <Inspection key={detail.event.id} detail={detail} onReplay={refresh} />
+          </div> :
             <section className="detail-empty" aria-label="Event inspection"><span className="empty-icon"><Icon name="braces" size={29} /></span>
-              <h2>{activeId ? 'Loading request…' : 'No event selected'}</h2>
+              <h2>{eventRemoved ? 'This event has expired' : activeId ? 'Loading request…' : 'No event selected'}</h2>
               {!activeId && <p>Select an incoming request to inspect its payload and delivery.</p>}
             </section>}
         </div> : <section className="workbench getting-started">
           <span className="empty-icon"><Icon name="box" size={33} /></span>
-          <h2>{endpointResource ? 'Set up your first endpoint' : 'Loading workspace…'}</h2>
-          {endpointResource && <><p>Create a local URL for incoming webhooks, or run a synthetic delivery to see retries and recovery.</p>
+          <h2>{endpointResource?.error ? 'Workspace unavailable' : endpointResource ? 'Set up your first endpoint' : 'Loading workspace…'}</h2>
+          {endpointResource && !endpointResource.error && <><p>Create a local URL for incoming webhooks, or run a synthetic delivery to see retries and recovery.</p>
             <div className="empty-actions">
               <button type="button" className="button primary" onClick={showCreate}><Icon name="plus" />New endpoint</button>
               <button type="button" className="button outline" disabled={demoRunning} onClick={() => void runDemo()}>

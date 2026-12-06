@@ -53,6 +53,16 @@ test('configures a destination, inspects requests, filters the inbox, and delive
   await page.getByRole('combobox', { name: 'Delivery status' }).selectOption('DELIVERED');
   await expect(inbox.getByRole('button', { name: /invoice.created/ })).toBeVisible();
 
+  const largeBody = JSON.stringify({ padding: 'x'.repeat(35_000), note: { message: 'formatted at scale' } });
+  expect((await request.post('/hooks/browser-payments', {
+    data: largeBody, headers: { 'Content-Type': 'application/json', 'X-Webhook-Event-Type': 'invoice.large' },
+  })).status()).toBe(202);
+  await inbox.getByRole('button', { name: /invoice.large/ }).click();
+  const formatted = inspection(page).getByLabel('Formatted JSON payload');
+  await expect(formatted).toContainText(/"note": \{\s+"message": "formatted at scale"/);
+  await inspection(page).getByRole('button', { name: 'Raw', exact: true }).click();
+  await expect(inspection(page).getByLabel('Raw JSON payload')).toHaveText(largeBody);
+
   await page.getByRole('button', { name: 'Configure' }).click();
   const configure = page.getByRole('dialog', { name: 'Configure endpoint' });
   await configure.getByLabel('Forwarding destination').fill(testDestination + '/retry');
@@ -96,6 +106,13 @@ test('runs the synthetic recovery demo and renders desktop and mobile inspection
   await page.evaluate(() => window.scrollTo(0, 0));
   const desktop = directory ? join(directory, 'desktop.png') : testInfo.outputPath('desktop.png');
   await page.screenshot({ path: desktop, fullPage: true, animations: 'disabled' });
+  const capture = process.env.INBOX_DEMO_VIDEO;
+  if (capture) {
+    await page.waitForTimeout(1200);
+    const video = page.video();
+    await page.close();
+    await video?.saveAs(capture);
+  }
 
   const mobile = await browser.newContext({ ...devices['Pixel 7'] });
   try {
@@ -110,6 +127,9 @@ test('runs the synthetic recovery demo and renders desktop and mobile inspection
     await expect(phone.getByRole('navigation', { name: 'Endpoints' })).toBeVisible();
     await phone.keyboard.press('Escape');
     await expect(phone.getByRole('navigation', { name: 'Endpoints' })).toBeHidden();
+    await phone.getByRole('list', { name: 'Received events' }).getByRole('button', { name: /checkout.session.completed/ }).click();
+    await expect(inspection(phone).getByRole('heading', { name: 'checkout.session.completed' })).toBeInViewport();
+    await expect(inspection(phone).getByRole('button', { name: 'Replay event' })).toBeVisible();
   } finally {
     await mobile.close();
   }

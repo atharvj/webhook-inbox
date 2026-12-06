@@ -1,26 +1,23 @@
 # Webhook Inbox
 
-Webhook Inbox is a local-first workbench for capturing and debugging JSON webhooks. Create an endpoint, inspect the original request, follow delivery attempts live, and replay failed deliveries. It uses Spring Boot, MongoDB, and React.
+Webhook Inbox captures JSON webhooks on your machine so you can inspect the original request, follow delivery attempts, and replay failed events.
 
-[![Desktop inbox showing two failed attempts followed by successful delivery](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
+[![Webhook Inbox showing two failed attempts followed by a successful delivery](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
 
-[Mobile screenshot](docs/screenshots/mobile.png)
+[Mobile screenshot](docs/screenshots/mobile.png) · [Retry demonstration](https://github.com/atharvj/webhook-inbox/releases/download/v1.0.0/webhook-inbox-demo.mp4)
 
-## Run locally
+## Quick start
 
-Use Java 21, Node.js 24, and Docker with Compose. Build the frontend first so Maven packages it into the same application as the API.
+Install Java 21 and Docker with Compose. Download `webhook-inbox-1.0.0.jar` and `compose.yaml` into the same directory. [Download v1.0.0](https://github.com/atharvj/webhook-inbox/releases/tag/v1.0.0)
 
 ```sh
 docker compose up -d --wait mongo
-npm --prefix frontend ci
-npm --prefix frontend run build
-./mvnw -B -ntp package -DskipTests
-java -jar target/webhook-inbox-1.0.0.jar
+java -jar webhook-inbox-1.0.0.jar
 ```
 
-Open [127.0.0.1:8080](http://127.0.0.1:8080) and select **Run synthetic demo**. The demo uses the real queue to show a successful delivery, temporary failures followed by automatic recovery, and an exhausted event that succeeds on manual replay.
+Open [127.0.0.1:8080](http://127.0.0.1:8080) and select **Run synthetic demo**. The demo uses the real delivery queue, including retry recovery and a dead-letter event you can replay.
 
-To send your own request, create a `payments-dev` endpoint in the UI.
+To send your own events, create a `payments-dev` endpoint in the UI and POST to its URL.
 
 ```sh
 curl -fsS http://127.0.0.1:8080/hooks/payments-dev \
@@ -30,26 +27,26 @@ curl -fsS http://127.0.0.1:8080/hooks/payments-dev \
   -d '{"synthetic":true,"amount":1250}'
 ```
 
-For local forwarding, start the bundled HTTP fixture with `java src/test/java/dev/webhookinbox/TestDestination.java 9090`. Start Webhook Inbox with `--inbox.local-destination-ports=9090`, then set the endpoint destination to `http://127.0.0.1:9090/retry` or `/ok`. The allowlist accepts only explicit ports on the literal `127.0.0.1` address. Redirects, proxies, URL credentials, query strings, and fragments are disabled.
+For local forwarding, start the app with `--inbox.local-destination-ports=9090`. Set the endpoint to a service such as `http://127.0.0.1:9090/events`. The allowlist requires a literal loopback address and an explicit port. Redirects, proxies, credentials, query strings, and fragments are disabled.
 
-## Signed inputs
+## Delivery and data
 
-Set `--inbox.signing-secret-dir=/path/to/keys` and save each provider secret in a regular file named after its endpoint, with permissions `0600` on macOS or Linux. Enable the corresponding scheme in the endpoint settings. The app reads keys from disk and keeps them out of MongoDB, operator API responses, and logs. Use a key with at least 16 bytes after decoding.
+Delivery has at-least-once semantics. A receiver may process an event before the worker can record success. Network errors, timeouts, and HTTP 408, 429 and 5xx use bounded exponential backoff with jitter. When an event reaches dead letter, replay starts a new run with a fresh attempt budget and the original destination, payload, and `Idempotency-Key`.
 
-- **Standard Webhooks** verifies HMAC over the signed message ID, timestamp, and original body. Use the provider’s `whsec_` key. The timestamp window is five minutes in either direction, and the signed ID deduplicates deliveries in MongoDB. [Standard Webhooks specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
-- **GitHub HMAC** verifies `X-Hub-Signature-256` over the original body. GitHub signs only the body. The inbox deduplicates identical signed bodies even when the delivery ID changes, so identical legitimate bodies also coalesce. [GitHub signature documentation](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
+MongoDB expires captured and terminal events after 30 days by default. Set `--inbox.retention=14d` to adjust the window for new captures and completions. Active jobs are retained until they finish. Deleting an event also ends deduplication for that event.
 
-Webhook bodies default to 256 KiB. The process-wide ingestion limiter defaults to 80 requests per second with a 160-request burst. The inbox stores selected request headers, response status and timing, and up to 8 KiB of UTF-8 JSON or plain-text response. The operator API checks the browser origin. Payloads and response previews can contain sensitive data, so keep the app and database on loopback.
+Request bodies default to 256 KiB. Ingestion defaults to 80 requests per second with a burst of 160. The inbox keeps selected request headers and up to 8 KiB of a UTF-8 JSON or text response. The operator API checks the browser origin. Payloads and response previews can contain sensitive data. Keep the app and database on loopback.
 
-Captured and terminal events expire after 30 days by default. Set `--inbox.retention=14d` to change the window for new captures and completions. MongoDB deletes expired data in the background. Queued and running jobs stay until they finish, and deletion also ends receipt deduplication for the expired event.
+### Signed inputs
 
-## Delivery and replay
+Set `--inbox.signing-secret-dir=/path/to/keys` and create an owner-only file named after each signed endpoint. On macOS and Linux, use permissions `0600`. Enable the signing scheme in endpoint settings. Keys stay on disk outside the inbox database.
 
-Events and jobs share a journaled MongoDB document. A worker claims a job atomically. Completion requires its current lease token and an unexpired lease. Recovery records an expired lease as an attempt with an unknown outcome. HTTP 408, 429 and 5xx, timeouts, and network errors trigger jittered exponential backoff until the attempt budget is exhausted. Other non-2xx responses go directly to dead letter.
+- **Standard Webhooks** uses the provider’s `whsec_` key and verifies the signed message ID, timestamp, and original body. It accepts timestamps within five minutes of the local clock and deduplicates the signed ID while the event is retained. [Specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
+- **GitHub HMAC** verifies the original body. The timestamp and delivery ID are unauthenticated, which limits replay protection to deduplication. Identical verified bodies coalesce while retained, including distinct legitimate events with byte-identical bodies. [GitHub signature documentation](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 
-Delivery has at-least-once semantics. A destination can receive a request before the worker loses its lease or fails to record success. A dead-letter replay starts a new run with a fresh attempt budget and the original payload, destination, and `Idempotency-Key`. Destinations can use that key to suppress duplicate side effects.
+## Build and verify
 
-## Verify
+From a clean checkout with Node.js 24 and Java 21:
 
 ```sh
 docker compose up -d --wait mongo
@@ -60,6 +57,4 @@ npm --prefix frontend exec -- playwright install --only-shell chromium
 npm --prefix frontend test
 ```
 
-Set `INBOX_SCREENSHOTS_DIR="$PWD/docs/screenshots"` for the Playwright command to recapture the screenshots.
-
-JUnit starts real MongoDB through Testcontainers. Playwright runs the packaged app against local MongoDB and exercises ingestion, inspection, retries, replay, and security from Chromium. GitHub Actions also scans the resolved Maven and npm dependencies. [CI workflow](.github/workflows/ci.yml)
+The executable JAR is `target/webhook-inbox-1.0.0.jar`. JUnit starts MongoDB through Testcontainers. Playwright runs the packaged app and the deterministic receiver against Compose. [CI workflow](.github/workflows/ci.yml) · [Benchmark procedure and raw results](benchmarks/README.md)

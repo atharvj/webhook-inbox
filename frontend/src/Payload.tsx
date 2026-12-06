@@ -1,15 +1,18 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { Icon } from './Icons';
 
 const tokens = /"(?:\\.|[^"\\])*"|[{}\[\]:,]|[^\s{}\[\]:,]+/g;
 const highlights = /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|(-?\d[\d.eE+-]*)/g;
 
+const maxFormattedLength = 1_048_576;
+
 function formatJson(raw: string) {
   const parts = raw.match(tokens) ?? [];
   let result = '';
   let depth = 0;
-  const line = () => '\n' + '  '.repeat(depth);
-  parts.forEach((part, index) => {
+  const line = () => '\n' + '  '.repeat(Math.min(depth, 32));
+  for (const [index, part] of parts.entries()) {
+    if (result.length > maxFormattedLength) return undefined;
     const previous = parts[index - 1];
     const next = parts[index + 1];
     switch (part) {
@@ -34,8 +37,8 @@ function formatJson(raw: string) {
       default:
         result += part;
     }
-  });
-  return result;
+  }
+  return result.length <= maxFormattedLength ? result : undefined;
 }
 
 function colorize(line: string) {
@@ -66,21 +69,22 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
 
 export function Payload({ raw, contentType }: { raw: string; contentType: string }) {
   const [showRaw, setShowRaw] = useState(false);
-  const highlight = !showRaw && raw.length <= 32_768;
-  const content = highlight ? formatJson(raw) : raw;
-  const lines = highlight ? content.split('\n') : [];
+  const formatted = useMemo(() => formatJson(raw), [raw]);
+  const content = showRaw ? raw : formatted ?? raw;
+  const showingFormatted = !showRaw && formatted !== undefined;
+  const lines = showingFormatted && content.length <= 32_768 ? content.split('\n') : [];
 
   return <div className="code-frame">
     <div className="code-bar">
       <span className="mono">{contentType}</span>
       <div className="code-actions">
         <button type="button" className="button quiet small" onClick={() => setShowRaw(!showRaw)}
-          aria-pressed={showRaw} disabled={raw.length > 32_768}>Raw</button>
+          aria-pressed={!showingFormatted} disabled={formatted === undefined}>Raw</button>
         <CopyButton value={raw} label="Copy payload" />
       </div>
     </div>
-    <pre className="payload" tabIndex={0} aria-label={highlight ? 'Formatted JSON payload' : 'Raw JSON payload'}><code>
-      {highlight ? lines.map((line, index) => <span className="code-line" key={index}>
+    <pre className="payload" tabIndex={0} aria-label={showingFormatted ? 'Formatted JSON payload' : 'Raw JSON payload'}><code>
+      {lines.length > 0 ? lines.map((line, index) => <span className="code-line" key={index}>
         <span className="line-number" aria-hidden="true">{index + 1}</span><span>{colorize(line)}</span>
       </span>) : content}
     </code></pre>

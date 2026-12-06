@@ -51,13 +51,19 @@ export interface DemoRun {
 
 export const demoName = '_demo';
 
+class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json', 'X-Webhook-Inbox-Client': '1' };
   if (data !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data), signal });
   if (!response.ok) {
     const problem = await response.json().catch(() => null);
-    throw new Error(problem?.detail || `Request failed (HTTP ${response.status}).`);
+    throw new ApiError(problem?.detail || `Request failed (HTTP ${response.status}).`, response.status);
   }
   return response.json() as Promise<T>;
 }
@@ -66,6 +72,7 @@ interface Snapshot<T> {
   path: string;
   value?: T;
   error?: string;
+  status?: number;
 }
 
 export function useResource<T>(path: string | null, revision: number, interval = 0) {
@@ -82,10 +89,12 @@ export function useResource<T>(path: string | null, revision: number, interval =
         if (!controller.signal.aborted) setSnapshot({ path: url, value });
       } catch (error) {
         if (!controller.signal.aborted) {
+          const status = error instanceof ApiError ? error.status : undefined;
           setSnapshot(previous => ({
             path: url,
-            value: previous?.path === url ? previous.value : undefined,
+            value: status !== 404 && previous?.path === url ? previous.value : undefined,
             error: describeError(error),
+            status,
           }));
         }
       } finally {
@@ -104,5 +113,6 @@ export function useResource<T>(path: string | null, revision: number, interval =
 }
 
 export function describeError(error: unknown) {
-  return error instanceof Error ? error.message : 'Unable to reach Webhook Inbox.';
+  return error instanceof Error && !(error instanceof TypeError)
+    ? error.message : 'Could not reach Webhook Inbox. Requests will retry automatically.';
 }

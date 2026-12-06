@@ -15,9 +15,14 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +30,10 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 import com.mongodb.ExplainVerbosity;
 import org.bson.Document;
@@ -34,6 +43,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -49,6 +59,9 @@ class InboxIT {
     private static final MongoDBContainer MONGO = new MongoDBContainer("mongo:8.0.38");
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final HttpClient HTTP = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+
+    @TempDir
+    Path secretDirectory;
 
     private String database;
     private int port;
@@ -368,8 +381,162 @@ class InboxIT {
         assertTrue(destination.requests("/redirect-target").isEmpty());
     }
 
-    private void startApp(int workers) {
-        app = new SpringApplicationBuilder(WebhookInboxApplication.class).run(
+
+    @Test
+    void standardSignaturesUseOriginalBytesAndPersistReplayProtection() throws Exception {
+        byte[] key = "synthetic-test-signing-key-32bytes".getBytes(StandardCharsets.UTF_8);
+        writeSecret("signed", "whsec_" + Base64.getEncoder().encodeToString(key));
+        send("PUT", "/api/endpoints/signed", "{\"signingScheme\":\"STANDARD\"}",
+                Map.of("Content-Type", "application/json"), 200);
+
+        String body = "  {\"message\":\"café\", \"json\":[1,2]}\n";
+        long now = Instant.now().getEpochSecond();
+        var signed = standardHeaders("msg_123", now, key, body);
+        var accepted = send("POST", "/hooks/signed", body, signed, 202);
+        String id = accepted.get("id").asString();
+
+        send("POST", "/hooks/signed", body.strip(), signed, 401);
+        send("POST", "/hooks/signed", body, standardHeaders("expired", now - 301, key, body), 401);
+        send("POST", "/hooks/signed", body, standardHeaders("future", now + 305, key, body), 401);
+        var changedId = new java.util.HashMap<>(signed);
+        changedId.put("webhook-id", "different");
+        send("POST", "/hooks/signed", body, changedId, 401);
+
+        restart(0);
+        var duplicate = send("POST", "/hooks/signed", body,
+                standardHeaders("msg_123", now, key, body), 200);
+        assertEquals(id, duplicate.get("id").asString());
+        assertEquals("msg_123", detail(id).at("/event/externalId").asString());
+        assertFalse(detail(id).get("headers").has("webhook-signature"));
+        send("POST", "/hooks/signed", "[]", standardHeaders("msg_123", now, key, "[]"), 409);
+        assertEquals(1, store.inbox("signed", 50).size());
+        Files.delete(secretDirectory.resolve("signed"));
+        send("POST", "/hooks/signed", body, signed, 503);
+    }
+
+    @Test
+    void githubSignatureRejectsTamperingAndChangingDeliveryIdDoesNotBypassDeduplication() throws Exception {
+        String key = "synthetic-github-test-secret";
+        writeSecret("github", key);
+        send("PUT", "/api/endpoints/github", "{\"signingScheme\":\"GITHUB\"}",
+                Map.of("Content-Type", "application/json"), 200);
+        String body = "{\"action\":\"opened\"}";
+        String hmac = "sha256=" + HexFormat.of().formatHex(sign(key.getBytes(StandardCharsets.UTF_8), body));
+        var signed = Map.of("Content-Type", "application/json", "X-GitHub-Delivery", "gh-original",
+                "X-Hub-Signature-256", hmac);
+        String id = send("POST", "/hooks/github", body, signed, 202).get("id").asString();
+        send("POST", "/hooks/github", "{\"action\":\"closed\"}", signed, 401);
+        var replay = new java.util.HashMap<>(signed);
+        replay.put("X-GitHub-Delivery", "gh-replay");
+        assertEquals(id, send("POST", "/hooks/github", body, replay, 200).get("id").asString());
+        assertEquals("gh-original", detail(id).at("/event/externalId").asString());
+    }
+
+    @Test
+    void signedEndpointCannotBeEnabledWithAnUnsafeOrMissingSecret() throws Exception {
+        String config = "{\"signingScheme\":\"GITHUB\"}";
+        send("PUT", "/api/endpoints/no-secret", config, Map.of("Content-Type", "application/json"), 400);
+        Path file = writeSecret("unsafe", "synthetic-test-signing-secret");
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+        send("PUT", "/api/endpoints/unsafe", config, Map.of("Content-Type", "application/json"), 400);
+        assertNull(store.endpoint("unsafe"));
+    }
+
+    @Test
+    void staleCompletionIsRejectedBeforeRecoveryAndWhileNewWorkerOwnsJob() throws Exception {
+        configure("stale", "/ok", 3);
+        String eventId = submit("stale", "stale-1", "{}", 202).get("id").asString();
+        Instant now = Instant.now();
+        Duration shortLease = Duration.ofMillis(50);
+        var old = store.claim(now, shortLease);
+        Instant expired = now.plusMillis(60);
+
+        assertFalse(store.finish(old, "DELIVERED", 204, false, expired, Duration.ZERO));
+        assertTrue(store.finish(old, "LEASE_EXPIRED", null, true, expired, Duration.ZERO));
+        var fresh = store.claim(expired, Duration.ofSeconds(3));
+        assertEquals(eventId, fresh.id());
+        assertEquals(2, fresh.attempt());
+        assertFalse(store.finish(old, "HTTP_ERROR", 500, true, expired.plusMillis(1), Duration.ZERO));
+        assertTrue(store.finish(fresh, "DELIVERED", 204, false, expired.plusMillis(2), Duration.ZERO));
+        assertFalse(store.finish(old, "HTTP_ERROR", 500, true, expired.plusMillis(3), Duration.ZERO));
+
+        var detail = detail(eventId);
+        assertEquals("DELIVERED", detail.at("/event/state").asString());
+        assertEquals(List.of("LEASE_EXPIRED", "DELIVERED"), outcomes(detail));
+        assertEquals(204, detail.at("/history/1/httpStatus").asInt());
+    }
+
+    @Test
+    void responsePreviewIsByteBoundedAndOmitsResponseHeaders() throws Exception {
+        restart(1);
+        configure("preview", "/large", 2);
+        String id = submit("preview", "preview-1", "{}", 202).get("id").asString();
+        var delivered = awaitState(id, "DELIVERED");
+        assertEquals(200, delivered.at("/history/0/httpStatus").asInt());
+        var preview = delivered.at("/history/0/response");
+        assertEquals(ResponsePreview.MAX_BYTES, preview.get("body").asString().getBytes(StandardCharsets.UTF_8).length);
+        assertEquals("application/json", preview.get("contentType").asString());
+        assertTrue(preview.get("truncated").asBoolean());
+        assertFalse(delivered.toString().contains("synthetic-response-token"));
+    }
+
+    @Test
+    void operatorsCanFilterStoredEventsAndCrossOriginMutationsAreBlocked() throws Exception {
+        String origin = "http://127.0.0.1:" + port;
+        String configuration = "{\"maxAttempts\":3}";
+        send("PUT", "/api/endpoints/ops", configuration,
+                Map.of("Origin", "http://127.0.0.1:1", "Content-Type", "application/json",
+                        "X-Webhook-Inbox-Client", "1"), 403);
+        send("PUT", "/api/endpoints/ops", configuration,
+                Map.of("Origin", origin, "Content-Type", "application/json"), 403);
+        send("PUT", "/api/endpoints/ops", configuration,
+                Map.of("Origin", origin, "Content-Type", "application/json", "X-Webhook-Inbox-Client", "1"), 200);
+
+        submit("ops", "invoice+123", "{}", 202);
+        submit("ops", "other", "{}", 202);
+        var matching = send("GET", "/api/endpoints/ops/events?q=invoice%2B&state=CAPTURED", null, Map.of(), 200);
+        assertEquals(1, matching.size());
+        assertEquals("invoice+123", matching.get(0).get("externalId").asString());
+        assertTrue(send("GET", "/api/endpoints/ops/events?state=DELIVERED", null, Map.of(), 200).isEmpty());
+        assertEquals("ops", send("GET", "/api/endpoints", null, Map.of(), 200).get(0).get("name").asString());
+    }
+
+    @Test
+    void ingestionRateLimitReturnsRetryAfterWithoutCreatingExtraEvents() throws Exception {
+        app.close();
+        app = null;
+        startApp(0, "--inbox.ingestion-per-second=1", "--inbox.ingestion-burst=2");
+        configure("rate", null, 2);
+        submit("rate", "limit-1", "{}", 202);
+        submit("rate", "limit-2", "{}", 202);
+        var denied = request("POST", "/hooks/rate", HttpRequest.BodyPublishers.ofString("{}"),
+                Map.of("Content-Type", "application/json"));
+        assertEquals(429, denied.statusCode());
+        assertEquals("1", denied.headers().firstValue("Retry-After").orElseThrow());
+        assertEquals(2, store.inbox("rate", 50).size());
+    }
+
+    private Path writeSecret(String endpoint, String content) throws Exception {
+        Path file = Files.createFile(secretDirectory.resolve(endpoint),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        return Files.writeString(file, content + "\n");
+    }
+
+    private static Map<String, String> standardHeaders(String id, long timestamp, byte[] key, String body)
+            throws Exception {
+        String signature = Base64.getEncoder().encodeToString(sign(key, id + "." + timestamp + "." + body));
+        return Map.of("Content-Type", "application/json", "webhook-id", id,
+                "webhook-timestamp", Long.toString(timestamp), "webhook-signature", "v1,AAAA v1," + signature);
+    }
+
+    private static byte[] sign(byte[] key, String body) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, "HmacSHA256"));
+        return mac.doFinal(body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void startApp(int workers, String... extra) {
+        String[] arguments = {
                 "--server.port=0",
                 "--spring.main.banner-mode=off",
                 "--logging.level.root=WARN",
@@ -382,7 +549,10 @@ class InboxIT {
                 "--inbox.poll-interval=25ms",
                 "--inbox.initial-backoff=200ms",
                 "--inbox.max-backoff=1s",
-                "--inbox.max-body-bytes=1024");
+                "--inbox.max-body-bytes=1024",
+                "--inbox.signing-secret-dir=" + secretDirectory};
+        app = new SpringApplicationBuilder(WebhookInboxApplication.class)
+                .run(Stream.concat(Stream.of(arguments), Stream.of(extra)).toArray(String[]::new));
         store = app.getBean(InboxStore.class);
         port = ((WebServerApplicationContext) app).getWebServer().getPort();
     }

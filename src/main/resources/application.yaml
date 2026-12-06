@@ -1,6 +1,7 @@
 server:
   address: 127.0.0.1
   port: 8080
+  forward-headers-strategy: none
   max-http-request-header-size: 8KB
 spring:
   application:

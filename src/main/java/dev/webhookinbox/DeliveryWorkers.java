@@ -1,7 +1,6 @@
 package dev.webhookinbox;
 
 import java.net.ProxySelector;
-import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -30,14 +29,16 @@ class DeliveryWorkers {
     private final InboxStore store;
     private final DestinationPolicy destinations;
     private final InboxSettings settings;
+    private final DemoEndpoints demo;
     private final HttpClient http;
     private final ScheduledExecutorService executor;
     private final AtomicLong nextFailureLog = new AtomicLong();
 
-    DeliveryWorkers(InboxStore store, DestinationPolicy destinations, InboxSettings settings) {
+    DeliveryWorkers(InboxStore store, DestinationPolicy destinations, InboxSettings settings, DemoEndpoints demo) {
         this.store = store;
         this.destinations = destinations;
         this.settings = settings;
+        this.demo = demo;
         http = HttpClient.newBuilder().connectTimeout(settings.requestTimeout())
                 .proxy(ProxySelector.of(null)).followRedirects(HttpClient.Redirect.NEVER)
                 .version(HttpClient.Version.HTTP_1_1).build();
@@ -100,7 +101,7 @@ class DeliveryWorkers {
                 && Instant.now().plus(settings.requestTimeout()).isBefore(claim.leaseUntil())) {
             Result result = forward(claim);
             store.finish(claim, result.outcome(), result.status(), result.retryable(),
-                    Instant.now(), backoff(claim.attempt()));
+                    Instant.now(), backoff(claim.attempt()), result.preview());
         }
         return true;
     }
@@ -119,38 +120,41 @@ class DeliveryWorkers {
     }
 
     Result forward(InboxStore.Claim claim) throws InterruptedException {
-        URI uri;
+        HttpRequest.Builder route;
         try {
-            uri = destinations.validate(claim.destination());
+            route = demo.routes(claim) ? demo.request(claim)
+                    : HttpRequest.newBuilder(destinations.validate(claim.destination()));
         } catch (IllegalArgumentException rejected) {
-            return new Result("DESTINATION_NOT_ALLOWED", null, false);
+            return new Result("DESTINATION_NOT_ALLOWED", null, false, null);
         }
-        HttpRequest request = HttpRequest.newBuilder(uri).timeout(settings.requestTimeout())
+        HttpRequest request = route.timeout(settings.requestTimeout())
                 .header("Content-Type", claim.contentType())
                 .header("Idempotency-Key", claim.id())
                 .header("X-Webhook-Inbox-Event-Id", claim.id())
                 .POST(HttpRequest.BodyPublishers.ofByteArray(claim.payload().getData()))
                 .build();
 
-        var response = http.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+        var response = http.sendAsync(request, ResponsePreview::subscriber);
         try {
-            int status = response.get(settings.requestTimeout().toMillis(), TimeUnit.MILLISECONDS).statusCode();
+            HttpResponse<ResponsePreview> received =
+                    response.get(settings.requestTimeout().toMillis(), TimeUnit.MILLISECONDS);
+            int status = received.statusCode();
             if (status >= 200 && status < 300) {
-                return new Result(InboxStore.DELIVERED, status, false);
+                return new Result(InboxStore.DELIVERED, status, false, received.body());
             }
             boolean retryable = status == 408 || status == 429 || (status >= 500 && status < 600);
-            return new Result("HTTP_ERROR", status, retryable);
+            return new Result("HTTP_ERROR", status, retryable, received.body());
         } catch (TimeoutException timeout) {
             response.cancel(true);
-            return new Result("TIMEOUT", null, true);
+            return new Result("TIMEOUT", null, true, null);
         } catch (ExecutionException failure) {
             String outcome = failure.getCause() instanceof HttpTimeoutException ? "TIMEOUT" : "NETWORK_ERROR";
-            return new Result(outcome, null, true);
+            return new Result(outcome, null, true, null);
         } catch (InterruptedException interrupted) {
             response.cancel(true);
             throw interrupted;
         }
     }
 
-    record Result(String outcome, Integer status, boolean retryable) {}
+    record Result(String outcome, Integer status, boolean retryable, ResponsePreview preview) {}
 }

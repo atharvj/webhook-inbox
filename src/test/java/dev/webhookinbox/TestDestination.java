@@ -54,6 +54,14 @@ public final class TestDestination implements AutoCloseable {
             String id = exchange.getRequestHeaders().getFirst("Idempotency-Key");
             requests.add(new Request(path, id, new String(payload, StandardCharsets.UTF_8),
                     exchange.getRequestHeaders().getFirst("Authorization")));
+            if ("/large".equals(path)) {
+                byte[] response = ("{\"example\":\"" + "a".repeat(16_000) + "\"}").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+                exchange.getResponseHeaders().set("Set-Cookie", "session=synthetic-response-token");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+                return;
+            }
             int status = switch (path) {
                 case "/ok", "/redirect-target" -> 204;
                 case "/retry" -> retryCounts.computeIfAbsent(id == null ? "" : id, key -> new AtomicInteger())

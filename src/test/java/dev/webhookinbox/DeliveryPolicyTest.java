@@ -18,6 +18,8 @@ class DeliveryPolicyTest {
         for (String invalid : new String[]{
                 "http://127.0.0.1:8080/events", "http://localhost:9090/events",
                 "http://2130706433:9090/events", "http://[::1]:9090/events",
+                "http://127.0.0.1:09090/events", "http://127.000.000.001:9090/events",
+                "http://127%2e0%2e0%2e1:9090/events", "http://127.0.0.1.:9090/events",
                 "http://user:password@127.0.0.1:9090/events", "http://127.0.0.1:9090/events?token=secret",
                 "http://127.0.0.1:9090/events#fragment", "https://127.0.0.1:9090/events",
                 "http://169.254.169.254:9090/events", "file:///etc/passwd"}) {
@@ -28,7 +30,7 @@ class DeliveryPolicyTest {
     @Test
     void retryDelayGrowsExponentiallyWithBoundedJitter() {
         var settings = settings();
-        var worker = new DeliveryWorkers(null, new DestinationPolicy(settings), settings);
+        var worker = new DeliveryWorkers(null, new DestinationPolicy(settings), settings, null);
         try {
             for (int sample = 0; sample < 50; sample++) {
                 checkRange(worker.backoff(1), 50, 100);

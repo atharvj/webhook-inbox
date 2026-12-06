@@ -4,6 +4,9 @@ import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.gt;
+import static com.mongodb.client.model.Filters.gte;
+import static com.mongodb.client.model.Filters.or;
+import static com.mongodb.client.model.Filters.regex;
 import static com.mongodb.client.model.Filters.type;
 import static com.mongodb.client.model.Indexes.ascending;
 import static com.mongodb.client.model.Indexes.compoundIndex;
@@ -23,6 +26,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoWriteException;
@@ -63,6 +67,8 @@ class InboxStore {
                 new IndexOptions().name("delivery_due"));
         events.createIndex(ascending("endpoint", "externalId"), new IndexOptions()
                 .name("endpoint_event_id").unique(true).partialFilterExpression(type("externalId", BsonType.STRING)));
+        events.createIndex(ascending("endpoint", "signedKey"), new IndexOptions()
+                .name("endpoint_signed_key").unique(true).partialFilterExpression(type("signedKey", BsonType.STRING)));
         events.createIndex(compoundIndex(ascending("endpoint"), descending("receivedAt", "_id")),
                 new IndexOptions().name("endpoint_inbox"));
     }
@@ -71,18 +77,36 @@ class InboxStore {
         return endpoints.find(eq("_id", name)).first();
     }
 
+    List<Document> endpoints() {
+        return endpoints.find().sort(ascending("_id")).into(new ArrayList<>());
+    }
+
     Document configure(String name, String destination, int maxAttempts) {
+        return configure(name, destination, maxAttempts, null);
+    }
+
+    Document configure(String name, String destination, int maxAttempts, WebhookSignatures.Scheme signingScheme) {
         List<Bson> changes = new ArrayList<>();
         changes.add(set("maxAttempts", maxAttempts));
         changes.add(destination == null ? unset("destination") : set("destination", destination));
         changes.add(setOnInsert("createdAt", date(Instant.now())));
+        if (signingScheme != null) {
+            changes.add(set("signingScheme", signingScheme.name()));
+        }
         return endpoints.findOneAndUpdate(eq("_id", name), combine(changes),
                 new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
     }
 
     Receipt capture(Document endpoint, String externalId, String eventType, String contentType,
                     byte[] payload, Map<String, List<String>> headers, Instant now) {
+        return capture(endpoint, externalId, null, eventType, contentType, payload, headers, now);
+    }
+
+    Receipt capture(Document endpoint, String externalId, WebhookSignatures.Identity signed, String eventType,
+                    String contentType, byte[] payload, Map<String, List<String>> headers, Instant now) {
         String endpointName = endpoint.getString("_id");
+        String identityField = signed == null ? "externalId" : "signedKey";
+        String identityValue = signed == null ? externalId : signed.replayKey();
         String destination = endpoint.getString("destination");
         String id = UUID.randomUUID().toString();
         String state = destination == null ? CAPTURED : QUEUED;
@@ -97,8 +121,11 @@ class InboxStore {
                 .append("state", state)
                 .append("run", 1)
                 .append("attempt", 0);
-        if (externalId != null) {
-            event.append("externalId", externalId);
+        if (identityValue != null) {
+            event.append(identityField, identityValue);
+        }
+        if (signed != null) {
+            event.append("sourceEventId", signed.sourceId());
         }
         if (destination != null) {
             event.append("destination", destination).append("availableAt", date(now));
@@ -107,10 +134,10 @@ class InboxStore {
             events.insertOne(event);
             return new Receipt(id, state, false, false);
         } catch (MongoWriteException failure) {
-            if (externalId == null || failure.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+            if (identityValue == null || failure.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
                 throw failure;
             }
-            Bson identity = and(eq("endpoint", endpointName), eq("externalId", externalId));
+            Bson identity = and(eq("endpoint", endpointName), eq(identityField, identityValue));
             // A concurrent insert can be visible before its journaled write is acknowledged.
             // Wait for an acknowledged write on the same document before accepting a duplicate.
             Document existing = events.findOneAndUpdate(and(identity, eq("payload", new Binary(payload))),
@@ -133,8 +160,26 @@ class InboxStore {
     }
 
     List<Document> inbox(String endpoint, int limit) {
-        return events.find(eq("endpoint", endpoint))
-                .projection(include("endpoint", "externalId", "eventType", "receivedAt", "state", "attempt", "run"))
+        return inbox(endpoint, limit, null, null, null);
+    }
+
+    List<Document> inbox(String endpoint, int limit, String query, String state, Instant since) {
+        List<Bson> filters = new ArrayList<>();
+        filters.add(eq("endpoint", endpoint));
+        if (state != null && !state.isBlank()) {
+            filters.add(eq("state", state));
+        }
+        if (since != null) {
+            filters.add(gte("receivedAt", date(since)));
+        }
+        if (query != null && !query.isBlank()) {
+            var literal = Pattern.compile(Pattern.quote(query.strip()), Pattern.CASE_INSENSITIVE);
+            filters.add(or(regex("eventType", literal), regex("externalId", literal),
+                    regex("sourceEventId", literal), regex("_id", literal)));
+        }
+        return events.find(and(filters))
+                .projection(include("endpoint", "externalId", "sourceEventId", "eventType",
+                        "receivedAt", "state", "attempt", "run"))
                 .sort(descending("receivedAt", "_id")).limit(limit).into(new ArrayList<>());
     }
 
@@ -163,6 +208,11 @@ class InboxStore {
 
     boolean finish(Claim claim, String outcome, Integer httpStatus, boolean retryable,
                    Instant now, Duration delay) {
+        return finish(claim, outcome, httpStatus, retryable, now, delay, null);
+    }
+
+    boolean finish(Claim claim, String outcome, Integer httpStatus, boolean retryable,
+                   Instant now, Duration delay, ResponsePreview preview) {
         String state;
         Date availableAt = null;
         if ("DELIVERED".equals(outcome)) {
@@ -183,10 +233,14 @@ class InboxStore {
             entry.append("httpStatus", httpStatus);
         }
 
-        Bson match = owner(claim);
-        if ("LEASE_EXPIRED".equals(outcome)) {
-            match = and(match, lte("availableAt", date(now)));
+        if (preview != null) {
+            entry.append("response", new Document("contentType", preview.contentType())
+                    .append("body", preview.body()).append("truncated", preview.truncated()));
         }
+
+        Bson leaseCondition = "LEASE_EXPIRED".equals(outcome)
+                ? lte("availableAt", date(now)) : gt("availableAt", date(now));
+        Bson match = and(owner(claim), leaseCondition);
         Bson changes = combine(set("state", state), unset("token"), unset("startedAt"),
                 availableAt == null ? unset("availableAt") : set("availableAt", availableAt),
                 pushEach("history", List.of(entry), new PushOptions().slice(-100)));

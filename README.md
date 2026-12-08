@@ -4,7 +4,7 @@ Webhook Inbox captures JSON webhooks on your machine so you can inspect the orig
 
 [![Webhook Inbox showing two failed attempts followed by a successful delivery](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
 
-[Mobile screenshot](docs/screenshots/mobile.png) · [Retry demonstration](https://github.com/atharvj/webhook-inbox/releases/download/v1.0.0/webhook-inbox-demo.mp4)
+[Mobile screenshot](docs/screenshots/mobile.png) · [v1.0.0 retry demonstration](https://github.com/atharvj/webhook-inbox/releases/download/v1.0.0/webhook-inbox-demo.mp4)
 
 ## Quick start
 
@@ -15,7 +15,7 @@ docker compose up -d --wait mongo
 java -jar webhook-inbox-1.0.0.jar
 ```
 
-Open [127.0.0.1:8080](http://127.0.0.1:8080) and select **Run synthetic demo**. The demo uses the real delivery queue, including retry recovery and a dead-letter event you can replay.
+Open [127.0.0.1:8080](http://127.0.0.1:8080) and run the synthetic demo from the app. The demo uses the real delivery queue, including retry recovery and a dead-letter event you can replay.
 
 To send your own events, create a `payments-dev` endpoint in the UI and POST to its URL.
 

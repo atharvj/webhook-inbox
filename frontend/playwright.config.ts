@@ -11,8 +11,8 @@ export default defineConfig({
   use: {
     ...devices['Desktop Chrome'],
     baseURL: origin,
-    viewport: { width: 1440, height: 1080 },
-    video: process.env.INBOX_DEMO_VIDEO ? { mode: 'on', size: { width: 1440, height: 1080 } } : 'off',
+    viewport: { width: 1440, height: 900 },
+    video: process.env.INBOX_DEMO_VIDEO ? { mode: 'on', size: { width: 1440, height: 900 } } : 'off',
     trace: 'retain-on-failure',
     launchOptions: { executablePath: process.env.INBOX_CHROMIUM_EXECUTABLE },
   },

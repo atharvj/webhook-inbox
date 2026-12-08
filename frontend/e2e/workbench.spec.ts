@@ -8,7 +8,7 @@ import { signingKey } from './synthetic-key.mjs';
 const testDestination = 'http://127.0.0.1:19192';
 
 async function openCreate(page: Page) {
-  await page.getByRole('navigation', { name: 'Endpoints' }).getByRole('button', { name: 'New endpoint' }).click();
+  await page.getByRole('button', { name: 'New endpoint' }).click();
   return page.getByRole('dialog', { name: 'Create endpoint' });
 }
 
@@ -73,7 +73,6 @@ test('configures a destination, inspects requests, filters the inbox, and delive
   expect((await request.post('/hooks/browser-payments', { data: { test: true },
     headers: { 'X-Webhook-Event-Type': 'invoice.retry', 'X-Webhook-Event-Id': 'browser-002' } })).status()).toBe(202);
   await inbox.getByRole('button', { name: /invoice.retry/ }).click();
-  await expect(inspection(page).getByText('Retry scheduled', { exact: true })).toBeVisible();
   await expect(inspection(page).getByText('Dead letter', { exact: true })).toBeVisible();
   await expect(inspection(page).getByText('500', { exact: true })).toHaveCount(2);
   await inspection(page).getByRole('button', { name: 'Replay event' }).click();
@@ -98,11 +97,19 @@ test('runs the synthetic recovery demo and renders desktop and mobile inspection
   await firstAttempt.getByText('Response preview', { exact: true }).click();
   await expect(firstAttempt.getByText(/billing_worker_unavailable/)).toBeVisible();
   await firstAttempt.getByText('Response preview', { exact: true }).click();
+  const endpointNavigation = page.getByRole('button', { name: 'Open endpoint navigation' });
+  await endpointNavigation.click();
+  const activeEndpoint = page.getByRole('navigation', { name: 'Endpoints' }).getByRole('button', { name: 'Synthetic demo' });
+  await expect(activeEndpoint).toHaveAttribute('aria-current', 'page');
+  await expect(activeEndpoint).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(endpointNavigation).toBeFocused();
+  await page.getByRole('heading', { name: 'Synthetic demo', exact: true }).click();
   expect(browserErrors).toEqual([]);
 
   const directory = process.env.INBOX_SCREENSHOTS_DIR;
   if (directory) await mkdir(directory, { recursive: true });
-  await page.setViewportSize({ width: 1440, height: 1080 });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => window.scrollTo(0, 0));
   const desktop = directory ? join(directory, 'desktop.png') : testInfo.outputPath('desktop.png');
   await page.screenshot({ path: desktop, fullPage: true, animations: 'disabled' });

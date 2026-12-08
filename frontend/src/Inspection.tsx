@@ -104,23 +104,25 @@ export function Inspection({ detail, onReplay }: { detail: EventDetail; onReplay
       {error && <p className="inline-error" role="alert">{error}</p>}
     </header>
     <div className="inspection-body">
-      <div className="request-tabs" role="group" aria-label="Inspect request">
-        <button type="button" aria-pressed={section === 'payload'} onClick={() => setSection('payload')}>
-          <Icon name="braces" />Payload
-        </button>
-        <button type="button" aria-pressed={section === 'headers'} onClick={() => setSection('headers')}>
-          <Icon name="layers" />Headers <span className="tab-count">{Object.keys(detail.headers).length}</span>
-        </button>
+      <div className="request-panel">
+        <div className="request-tabs" role="group" aria-label="Inspect request">
+          <button type="button" aria-pressed={section === 'payload'} onClick={() => setSection('payload')}>
+            <Icon name="braces" />Payload
+          </button>
+          <button type="button" aria-pressed={section === 'headers'} onClick={() => setSection('headers')}>
+            <Icon name="layers" />Headers <span className="tab-count">{Object.keys(detail.headers).length}</span>
+          </button>
+        </div>
+        {section === 'payload' ? <Payload raw={detail.payload} contentType={detail.contentType} /> :
+          <div className="headers-panel">
+            <div className="headers-title"><span>Stored request headers</span>
+              <CopyButton value={JSON.stringify(detail.headers, null, 2)} label="Copy headers" /></div>
+            <dl>{Object.entries(detail.headers).map(([name, values]) => <div key={name}>
+              <dt>{name}</dt><dd>{values.join(', ')}</dd>
+            </div>)}</dl>
+            {Object.keys(detail.headers).length === 0 && <p className="muted">No headers were stored.</p>}
+          </div>}
       </div>
-      {section === 'payload' ? <Payload raw={detail.payload} contentType={detail.contentType} /> :
-        <div className="headers-panel">
-          <div className="headers-title"><span>Stored request headers</span>
-            <CopyButton value={JSON.stringify(detail.headers, null, 2)} label="Copy headers" /></div>
-          <dl>{Object.entries(detail.headers).map(([name, values]) => <div key={name}>
-            <dt>{name}</dt><dd>{values.join(', ')}</dd>
-          </div>)}</dl>
-          {Object.keys(detail.headers).length === 0 && <p className="muted">No headers were stored.</p>}
-        </div>}
 
       <section className="delivery" aria-labelledby="delivery-title">
         <div className="delivery-heading">

@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 const shapes: Record<string, ReactNode> = {
   box: <><path d="M4 5.5h16l2 9v4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-4l2-9Z"/><path d="M2 14h6l2 2h4l2-2h6M8 9h8"/></>,
   plus: <path d="M12 5v14M5 12h14"/>,
-  chevron: <path d="m9 18 6-6-6-6"/>,
   chevronDown: <path d="m6 9 6 6 6-6"/>,
   search: <><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></>,
   endpoint: <><path d="M7 3v4m5-4v4M5 7h9v3a4.5 4.5 0 0 1-9 0V7Zm4.5 8v3a3 3 0 0 0 3 3H19"/><circle cx="19" cy="21" r="1.5"/></>,

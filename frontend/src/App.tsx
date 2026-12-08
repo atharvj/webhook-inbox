@@ -26,7 +26,7 @@ export function App() {
   const [demoRunning, setDemoRunning] = useState(false);
   const [actionError, setActionError] = useState('');
   const menuTrigger = useRef<HTMLButtonElement>(null);
-  const menuClose = useRef<HTMLButtonElement>(null);
+  const endpointPicker = useRef<HTMLDivElement>(null);
   const requestedInspection = useRef<string | null>(null);
   const inspectionPanel = useRef<HTMLDivElement>(null);
 
@@ -69,14 +69,28 @@ export function App() {
 
   useEffect(() => {
     if (!navOpen) return;
-    menuClose.current?.focus();
+    const active = endpointPicker.current?.querySelector<HTMLButtonElement>('[aria-current="page"]');
+    const first = endpointPicker.current?.querySelector<HTMLButtonElement>('.endpoint-option');
+    (active ?? first)?.focus();
+
     function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') setNavOpen(false);
+      if (event.key === 'Escape') {
+        setNavOpen(false);
+        menuTrigger.current?.focus();
+      }
     }
-    window.addEventListener('keydown', closeOnEscape);
+
+    function closeOutside(event: Event) {
+      if (event.target instanceof Node && !endpointPicker.current?.contains(event.target)) setNavOpen(false);
+    }
+
+    document.addEventListener('keydown', closeOnEscape);
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('focusin', closeOutside);
     return () => {
-      window.removeEventListener('keydown', closeOnEscape);
-      if (document.activeElement?.closest('#endpoint-navigation')) menuTrigger.current?.focus();
+      document.removeEventListener('keydown', closeOnEscape);
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('focusin', closeOutside);
     };
   }, [navOpen]);
 
@@ -115,59 +129,51 @@ export function App() {
 
   return <div className="app-shell">
     <a className="skip-link" href="#workspace">Skip to workspace</a>
-    {navOpen && <button type="button" className="nav-scrim" aria-label="Close endpoint navigation" onClick={() => setNavOpen(false)} />}
-    <aside className={`sidebar ${navOpen ? 'nav-open' : ''}`} id="endpoint-navigation">
-      <div className="brand"><span className="brand-mark"><Icon name="box" size={21} /></span><span>Webhook Inbox</span>
-        <button type="button" className="button icon quiet mobile-close" ref={menuClose} aria-label="Close menu" onClick={() => setNavOpen(false)}>
-          <Icon name="close" />
+    <header className="topbar">
+      <div className="brand"><span className="brand-mark"><Icon name="box" size={20} /></span><span>Webhook Inbox</span></div>
+      <div className="endpoint-picker" ref={endpointPicker}>
+        <button type="button" className="button outline endpoint-trigger" ref={menuTrigger}
+          aria-label="Open endpoint navigation" aria-expanded={navOpen} aria-controls={navOpen ? 'endpoint-navigation' : undefined}
+          onClick={() => setNavOpen(!navOpen)}>
+          <Icon name={selectedName === demoName ? 'demo' : 'endpoint'} />
+          <span>{selectedName ? endpointName(selectedName) : 'Endpoints'}</span>
+          <Icon name="chevronDown" size={13} />
+        </button>
+        {navOpen && <nav className="endpoint-menu" id="endpoint-navigation" aria-label="Endpoints">
+          <h2>Endpoints</h2>
+          {endpoints.length === 0 && <p className="nav-empty">No endpoints yet</p>}
+          {endpoints.map(endpoint => <button className="endpoint-option" type="button" key={endpoint.name}
+            aria-current={endpoint.name === selectedName ? 'page' : undefined}
+            onClick={() => { showEndpoint(endpoint.name); menuTrigger.current?.focus(); }}>
+            <Icon name={endpoint.name === demoName ? 'demo' : 'endpoint'} />
+            <span>{endpointName(endpoint.name)}</span>
+            {endpoint.name === selectedName && <Icon name="check" size={14} />}
+          </button>)}
+        </nav>}
+      </div>
+      <span className={`live ${networkError ? 'offline' : !endpointResource ? 'connecting' : ''}`}><span className="status-dot" />
+        {networkError ? 'Disconnected' : !endpointResource ? 'Connecting' : 'Live'}</span>
+      <div className="topbar-actions">
+        <button type="button" className="button outline icon compact-action" aria-label="New endpoint" title="New endpoint"
+          onClick={showCreate}><Icon name="plus" /><span>New endpoint</span></button>
+        {selectedEndpoint && selectedName !== demoName && <button type="button" className="button outline icon compact-action"
+          aria-label="Configure" title="Configure endpoint" onClick={() => setDialog(selectedEndpoint)}>
+          <Icon name="settings" /><span>Configure</span></button>}
+        <button type="button" className="button primary demo-button" disabled={demoRunning}
+          aria-label={demoRunning ? 'Starting demo' : 'Run synthetic demo'} title="Run synthetic demo"
+          onClick={() => void runDemo()}>
+          <Icon name="demo" /><span>{demoRunning ? 'Starting…' : 'Run demo'}</span>
         </button>
       </div>
-      <nav aria-label="Endpoints">
-        <div className="nav-heading"><h2>Endpoints</h2>
-          <button type="button" aria-label="New endpoint" title="New endpoint" className="button icon nav-add" onClick={showCreate}>
-            <Icon name="plus" />
-          </button>
-        </div>
-        {endpoints.length === 0 && <p className="nav-empty">No endpoints yet</p>}
-        {endpoints.map(endpoint => <button className="nav-item" type="button" key={endpoint.name}
-          aria-current={endpoint.name === selectedName ? 'page' : undefined} onClick={() => showEndpoint(endpoint.name)}>
-          <Icon name={endpoint.name === demoName ? 'demo' : 'endpoint'} size={17} />
-          <span>{endpointName(endpoint.name)}</span><Icon name="chevron" size={14} />
-        </button>)}
-      </nav>
-      <div className="sidebar-footer">
-        <button type="button" className="demo-button" disabled={demoRunning} onClick={() => void runDemo()}>
-          <Icon name="demo" size={18} /><span>{demoRunning ? 'Starting demo…' : 'Run synthetic demo'}</span><Icon name="arrow" size={16} />
-        </button>
-        <span className="sidebar-note">Local workspace</span>
-      </div>
-    </aside>
-
+    </header>
     <main id="workspace" className="main">
-      <header className="topbar">
-        <div className="topbar-start">
-          <button type="button" className="button icon outline mobile-menu" ref={menuTrigger} aria-label="Open endpoint navigation"
-            aria-expanded={navOpen} aria-controls="endpoint-navigation" onClick={() => setNavOpen(!navOpen)}><Icon name="menu" /></button>
-          <span className="crumb">Workspace</span><Icon name="chevron" size={14} />
-          <span className="crumb-current">{selectedName ? endpointName(selectedName) : 'Inbox'}</span>
-          <span className="mobile-brand">Webhook Inbox</span>
-        </div>
-        <div className="topbar-actions">
-          <span className={`live ${networkError ? 'offline' : !endpointResource ? 'connecting' : ''}`}><span className="status-dot" />
-            {networkError ? 'Disconnected' : !endpointResource ? 'Connecting' : 'Live'}</span>
-          <button type="button" className="button outline mobile-create" aria-label="New endpoint" onClick={showCreate}><Icon name="plus" /></button>
-          {selectedEndpoint && selectedName !== demoName && <button type="button" className="button outline"
-            onClick={() => setDialog(selectedEndpoint)}><Icon name="settings" /><span>Configure</span></button>}
-        </div>
-      </header>
-
       <div className="workspace">
         <header className="workspace-heading">
           <div>
             <h1>{selectedName ? endpointName(selectedName) : 'Webhook inbox'}</h1>
             {hookUrl ? <div className="hook-link"><span className="method">POST</span><code>{hookUrl}</code>
               <CopyButton key={hookUrl} value={hookUrl} label="Copy URL" /></div> :
-              <p>{selectedName === demoName ? 'Inspect synthetic requests moving through the live delivery queue.'
+              <p>{selectedName === demoName ? 'Synthetic events sent through the local delivery queue.'
                 : 'Capture and inspect webhook requests on this machine.'}</p>}
           </div>
           {selectedEndpoint && selectedName !== demoName && <span className="endpoint-mode">
@@ -201,6 +207,7 @@ export function App() {
                 </select>
               </div>
             </div>
+            {events.length > 0 && <div className="log-columns" aria-hidden="true"><span>Event</span><span>Received</span></div>}
             <ul className="event-list" aria-label="Received events">
               {events.map(event => <li key={event.id}>
                 <button type="button" className="event-row" aria-pressed={event.id === activeId}
@@ -235,13 +242,8 @@ export function App() {
         </div> : <section className="workbench getting-started">
           <span className="empty-icon"><Icon name="box" size={33} /></span>
           <h2>{endpointResource?.error ? 'Workspace unavailable' : endpointResource ? 'Set up your first endpoint' : 'Loading workspace…'}</h2>
-          {endpointResource && !endpointResource.error && <><p>Create a local URL for incoming webhooks, or run a synthetic delivery to see retries and recovery.</p>
-            <div className="empty-actions">
-              <button type="button" className="button primary" onClick={showCreate}><Icon name="plus" />New endpoint</button>
-              <button type="button" className="button outline" disabled={demoRunning} onClick={() => void runDemo()}>
-                <Icon name="demo" />{demoRunning ? 'Starting demo…' : 'Run demo'}
-              </button>
-            </div></>}
+          {endpointResource && !endpointResource.error &&
+            <p>Create a local endpoint to start capturing webhooks, or run the demo to see a delivery retry.</p>}
         </section>}
       </div>
     </main>

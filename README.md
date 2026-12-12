@@ -4,7 +4,7 @@ Webhook Inbox captures JSON webhooks on your machine so you can inspect the orig
 
 [![Webhook Inbox showing two failed attempts followed by a successful delivery](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
 
-[Mobile screenshot](docs/screenshots/mobile.png) · [v1.0.0 retry demonstration](https://github.com/atharvj/webhook-inbox/releases/download/v1.0.0/webhook-inbox-demo.mp4)
+[Watch retries and replay](docs/demo.mp4) · [Mobile screenshot](docs/screenshots/mobile.png)
 
 ## Quick start
 
